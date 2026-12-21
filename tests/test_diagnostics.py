@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
@@ -195,7 +196,12 @@ async def test_diagnostics_redacts_everything(
     assert download["data"]["per_patient"].keys() == diagnostics["per_patient"].keys()
 
     # Not vacuous: the shape is there, with the expected counts.
-    assert diagnostics["version"] == "0.1.0"
+    manifest = json.loads(
+        (
+            Path(__file__).parent.parent / "custom_components/tidepool/manifest.json"
+        ).read_text()
+    )
+    assert diagnostics["version"] == manifest["version"]
     assert diagnostics["loaded"] is True
     assert diagnostics["auth_failed"] is False
     assert diagnostics["entry"] == {

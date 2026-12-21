@@ -1,6 +1,6 @@
 [project]
 name = "ha-tidepool"
-version = "0.1.0"
+version = "0.1.1"
 description = "Home Assistant custom integration for Tidepool"
 requires-python = ">=3.14"
 license = { text = "Apache-2.0" }
