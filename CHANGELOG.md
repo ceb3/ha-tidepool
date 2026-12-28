@@ -4,6 +4,12 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 0.1.2
+
+- Load a pump's named time zone off the event loop: the fast coordinator
+  resolves it once with Home Assistant's async helper and the settings
+  entities use the cached zone, so reading their state never touches the disk.
+
 ## 0.1.1
 
 - Resize the brand icon to 256x256, the size Home Assistant's brand check requires.

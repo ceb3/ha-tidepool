@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .const import GLUCOSE_FACTOR
 
@@ -551,26 +550,30 @@ def _settings_time(settings: dict) -> datetime | None:
         return None
 
 
-def pump_zone(settings: dict, home: tzinfo) -> tuple[tzinfo, str]:
+def pump_zone(
+    settings: dict, home: tzinfo, zones: Mapping[str, tzinfo | None]
+) -> tuple[tzinfo, str]:
     """The time zone a pump's schedules are read in, and how it was found.
 
-    From the settings record: its ``timezone`` name if it holds a known one
-    (this follows daylight saving time), else ``scheduleTimeZoneOffset`` (the
-    offset the schedules were made in; real records carry it though the spec
-    does not list it for settings), else the record's ``timezoneOffset``, both
-    in minutes from UTC, else ``home`` (Home Assistant's zone).
+    From the settings record: its ``timezone`` name if ``zones`` resolved it
+    to a known zone (this follows daylight saving time), else
+    ``scheduleTimeZoneOffset`` (the offset the schedules were made in; real
+    records carry it though the spec does not list it for settings), else the
+    record's ``timezoneOffset``, both in minutes from UTC, else ``home`` (Home
+    Assistant's zone).
 
     An offset alone is the offset when the pump uploaded. If ``home`` had that
     same offset at the record's own time, the pump was set to the home zone
     then, and the home zone is used, so daylight saving time is followed
     (R21). Otherwise the offset is kept fixed.
+
+    Zone names are looked up in ``zones`` and never loaded here: loading a
+    zone reads its data from disk, which must not happen on the event loop
+    (see ``record_zone_names`` and the fast coordinator).
     """
     name = settings.get("timezone")
-    if isinstance(name, str):
-        try:
-            return ZoneInfo(name), ZONE_NAMED
-        except ZoneInfoNotFoundError, ValueError, OSError:
-            pass
+    if isinstance(name, str) and (named := zones.get(name)) is not None:
+        return named, ZONE_NAMED
     for key in ("scheduleTimeZoneOffset", "timezoneOffset"):
         offset = settings.get(key)
         if is_number(offset) and abs(offset) < DAY / timedelta(minutes=1):
@@ -582,9 +585,21 @@ def pump_zone(settings: dict, home: tzinfo) -> tuple[tzinfo, str]:
     return home, ZONE_HOME
 
 
-def pump_local_time(settings: dict, now: datetime, default: tzinfo) -> datetime:
+def record_zone_names(records: Iterable[dict]) -> set[str]:
+    """The ``timezone`` names the records carry, for ``pump_zone`` to use."""
+    return {
+        name for record in records if isinstance(name := record.get("timezone"), str)
+    }
+
+
+def pump_local_time(
+    settings: dict,
+    now: datetime,
+    default: tzinfo,
+    zones: Mapping[str, tzinfo | None],
+) -> datetime:
     """``now`` on the pump's clock (see ``pump_zone``)."""
-    return now.astimezone(pump_zone(settings, default)[0])
+    return now.astimezone(pump_zone(settings, default, zones)[0])
 
 
 def _time_of_day(local_time: time | timedelta | datetime) -> timedelta:

@@ -970,7 +970,9 @@ class RecordSensor(_MinuteTick, TidepoolEntity[TidepoolFastCoordinator], SensorE
 
     def _record_context(self, record: dict) -> RecordContext:
         us_units = self.hass.config.units is US_CUSTOMARY_SYSTEM
-        zone, basis = pump_zone(record, dt_util.get_default_time_zone())
+        zone, basis = pump_zone(
+            record, dt_util.get_default_time_zone(), self.coordinator.data.zones
+        )
         return RecordContext(
             dt_util.utcnow().astimezone(zone), MGDL if us_units else MMOL, basis
         )

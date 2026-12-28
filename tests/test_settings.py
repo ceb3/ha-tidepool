@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime, time, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -23,6 +24,7 @@ from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import (
     METRIC_SYSTEM,
     US_CUSTOMARY_SYSTEM,
@@ -41,6 +43,7 @@ from custom_components.tidepool.models import (
     convert_glucose,
     pump_local_time,
     pump_zone,
+    record_zone_names,
     value_at,
 )
 from custom_components.tidepool.sensor import AS_OF_NOTE, SETTING_NOTE
@@ -317,11 +320,42 @@ def test_value_at_without_a_usable_schedule_is_none(schedule: Any) -> None:
 def test_pump_local_time_derivation(settings: dict, hour: int) -> None:
     default = timezone(timedelta(hours=-8))
 
-    local = pump_local_time(settings, NOW, default)
+    local = pump_local_time(settings, NOW, default, ZONES)
 
     assert local.tzinfo is not None
     assert (local.hour, local.minute) == (hour % 24, 0)
     assert local == NOW
+
+
+# What the fast coordinator would have resolved: a name it could not load
+# is None.
+ZONES: dict[str, tzinfo | None] = {
+    "Australia/Sydney": ZoneInfo("Australia/Sydney"),
+    "Europe/Paris": ZoneInfo("Europe/Paris"),
+    "Not/AZone": None,
+}
+
+
+def test_pump_zone_never_loads_a_zone_itself() -> None:
+    """A name not yet resolved falls back down the list; nothing is read."""
+    settings = {"timezone": "Europe/Paris", "timezoneOffset": 60}
+
+    zone, basis = pump_zone(settings, UTC, {})
+
+    assert basis == "fixed_offset"
+    assert zone == timezone(timedelta(hours=1))
+
+
+def test_record_zone_names() -> None:
+    records = [
+        {"timezone": "Europe/Paris"},
+        {"timezone": "Europe/Paris", "type": "cgmSettings"},
+        {"timezone": 5},
+        {},
+        {"timezone": "Not/AZone"},
+    ]
+
+    assert record_zone_names(records) == {"Europe/Paris", "Not/AZone"}
 
 
 HOME = "America/New_York"  # UTC-4 in summer, UTC-5 in winter
@@ -355,7 +389,7 @@ WINTER = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 def test_pump_zone_basis(settings: dict, basis: str, winter_hour: int) -> None:
     home = ZoneInfo(HOME)
 
-    zone, found = pump_zone(settings, home)
+    zone, found = pump_zone(settings, home, ZONES)
 
     assert found == basis
     assert WINTER.astimezone(zone).hour == winter_hour
@@ -365,9 +399,9 @@ def test_pump_local_time_follows_the_home_zone_across_dst() -> None:
     settings = {"time": _iso(SUMMER), "timezoneOffset": -240}
     home = ZoneInfo(HOME)
 
-    assert pump_local_time(settings, SUMMER, home).hour == 8
+    assert pump_local_time(settings, SUMMER, home, ZONES).hour == 8
     # Read in winter: an hour behind the fixed summer offset.
-    assert pump_local_time(settings, WINTER, home).hour == 7
+    assert pump_local_time(settings, WINTER, home, ZONES).hour == 7
 
 
 # --- glucose units ------------------------------------------------------
@@ -609,6 +643,50 @@ async def test_pump_zone_by_name_follows_daylight_saving_time(
         for r in caplog.records
         if r.levelno >= logging.WARNING and r.name != "homeassistant.loader"
     ]
+
+
+async def test_pump_zone_is_resolved_once_by_the_coordinator(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The zone is loaded through the async helper, once, not by the sensors."""
+    settings = _pump_settings(timezone="Australia/Sydney", timezoneOffset=-300)
+    real = dt_util.async_get_time_zone
+    with patch.object(
+        dt_util, "async_get_time_zone", side_effect=real, autospec=True
+    ) as resolve:
+        entry = await _setup(hass, aioclient_mock, freezer, [settings])
+        # Setup reloads the entry once (enabling entities), so each of the
+        # two coordinators resolved the zone; refreshes reuse the cache.
+        assert {c.args for c in resolve.call_args_list} == {("Australia/Sydney",)}
+        resolve.reset_mock()
+        fast = entry.runtime_data.fast[USER_ID]
+        for _ in range(2):
+            await fast.async_refresh()
+            await hass.async_block_till_done()
+
+    resolve.assert_not_called()
+    assert fast.data.zones == {"Australia/Sydney": ZoneInfo("Australia/Sydney")}
+    assert _state(hass, "scheduled_basal_now").attributes["zone_basis"] == (
+        "named_zone"
+    )
+
+
+async def test_malformed_zone_name_falls_back(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    settings = _pump_settings(timezone="../../etc/passwd")
+    entry = await _setup(hass, aioclient_mock, freezer, [settings])
+
+    assert entry.runtime_data.fast[USER_ID].data.zones == {"../../etc/passwd": None}
+    # The record's UTC+10 offset: 22:00 there at NOW.
+    assert _state(hass, "scheduled_basal_now").state == "0.7"
+    assert _state(hass, "scheduled_basal_now").attributes["zone_basis"] == (
+        "fixed_offset"
+    )
 
 
 async def test_schedule_without_a_clock_uses_home_assistant_zone(

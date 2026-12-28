@@ -13,9 +13,9 @@ successful refresh clears.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import timedelta, tzinfo
 from typing import Any, override
 
 from homeassistant.config_entries import ConfigEntry
@@ -57,6 +57,7 @@ from .models import (
     newest_device_events,
     parse_latest,
     parse_summary,
+    record_zone_names,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,6 +71,9 @@ class FastData:
     # The basal, bolus, food and device event records of the last 24 hours,
     # per type.
     window: dict[str, list[dict]] = field(default_factory=dict)
+    # The time zones named by the latest records, resolved off the event loop
+    # (None for a name that is not a known zone); see ``models.pump_zone``.
+    zones: dict[str, tzinfo | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -284,6 +288,7 @@ class TidepoolFastCoordinator(TidepoolCoordinator[FastData]):
         super().__init__(
             hass, entry, client, user_id, "fast", timedelta(minutes=minutes)
         )
+        self._zones: dict[str, tzinfo | None] = {}
 
     @override
     async def _async_fetch(self) -> FastData:
@@ -302,8 +307,25 @@ class TidepoolFastCoordinator(TidepoolCoordinator[FastData]):
         previous = self.data.window if self.data is not None else {}
         newest = [latest.by_type[t] for t in WINDOW_TYPES if t in latest.by_type]
         return FastData(
-            latest=latest, window=merge_window(previous, [*fetched, *newest], now)
+            latest=latest,
+            window=merge_window(previous, [*fetched, *newest], now),
+            zones=await self._resolve_zones(latest.by_type.values()),
         )
+
+    async def _resolve_zones(self, records: Iterable[dict]) -> dict[str, tzinfo | None]:
+        """The zones the records name, each loaded once and off the event loop.
+
+        Building a ``ZoneInfo`` the first time reads the zone's data from disk,
+        so it is done here through Home Assistant's executor-backed helper and
+        cached for the coordinator's life, never in the sensors' properties.
+        """
+        for name in record_zone_names(records) - self._zones.keys():
+            try:
+                zone = await dt_util.async_get_time_zone(name)
+            except ValueError, OSError:  # a malformed name, such as a path
+                zone = None
+            self._zones[name] = zone
+        return self._zones
 
 
 class TidepoolSlowCoordinator(TidepoolCoordinator[SlowData]):
