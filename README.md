@@ -35,11 +35,12 @@ The integration needs no extra Python packages.
 
 ## Installation
 
-### HACS (custom repository)
+### HACS (recommended)
 
-1. In Home Assistant, open HACS, open the menu at the top right and choose **Custom repositories**.
-2. Add `https://github.com/ceb3/ha-tidepool` with the category **Integration**.
-3. Find **Tidepool** in HACS, download it, and restart Home Assistant.
+1. In Home Assistant, open HACS and search for **Tidepool**.
+2. Download it, and restart Home Assistant.
+
+If the search does not find it, add it as a custom repository: open the menu at the top right of HACS, choose **Custom repositories**, add `https://github.com/ceb3/ha-tidepool` with the category **Integration**, and search again.
 
 ### Manual
 
@@ -286,7 +287,7 @@ What is sent, and to whom:
 
 **Why does an entity move between devices?** A pump or CGM entity is first on the patient device. When the data shows which device produced the records, the entity moves to that device with its entity id and history kept.
 
-**How do I remove it?** Open **Settings > Devices & services > Tidepool**, open the menu of the entry and choose **Delete**. That removes the entry, its devices and entities, and its repair issue. Old backups of Home Assistant still hold the stored password; change the password on Tidepool if that matters to you. Statistics written by `tidepool.import_history` remain in the recorder database. Then, if you installed with HACS, remove the repository there too.
+**How do I remove it?** Open **Settings > Devices & services > Tidepool**, open the menu of the entry and choose **Delete**. That removes the entry, its devices and entities, and its repair issue. Old backups of Home Assistant still hold the stored password; change the password on Tidepool if that matters to you. Statistics written by `tidepool.import_history` remain in the recorder database. Then, if you installed with HACS, remove Tidepool there too.
 
 ## Development
 
